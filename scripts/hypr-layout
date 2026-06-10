@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""hypr-layout — sauvegarde/restaure des dispositions de fenêtres Hyprland.
+
+Profils nommés (work, gaming, …) : quelles applis, sur quel workspace, quel écran,
+flottantes ou non (taille/position). Restaure via commande ou keybind.
+
+Usage:
+  hypr-layout save <nom>            # enregistre les fenêtres actuelles
+  hypr-layout load <nom> [--replace]# relance les applis (--replace = ferme tout d'abord)
+  hypr-layout clean                 # ferme toutes les fenêtres
+  hypr-layout delete <nom>          # supprime un profil
+  hypr-layout list                  # liste les profils
+  hypr-layout pick [load|save]      # menu rofi (load : choix ajouter/remplacer)
+
+La commande de lancement de chaque appli est résolue via une table classe→commande
+(les wrappers standards, fiables) ; sinon via la commande réelle du process.
+Surcharge possible : ~/.config/hypr/layouts/commands.json  (ex. {"steam":"steam"}).
+"""
+import json, os, re, shlex, subprocess, sys, time
+
+LAYDIR = os.path.expanduser("~/.config/hypr/layouts")
+
+# Classe (minuscule) -> commande de lancement fiable (wrapper standard dans le PATH).
+DEFAULT_CMD = {
+    "google-chrome": "google-chrome-stable",
+    "chromium": "chromium",
+    "brave-browser": "brave",
+    "firefox": "firefox",
+    "zen": "zen-browser",
+    "code-insiders": "code-insiders",
+    "code": "code",
+    "code-url-handler": "code",
+    "code-oss": "code-oss",
+    "steam": "steam",
+    "kitty": "kitty",
+    "alacritty": "alacritty",
+    "org.kde.dolphin": "dolphin",
+    "org.kde.konsole": "konsole",
+    "discord": "discord",
+    "vesktop": "vesktop",
+    "spotify": "spotify",
+    "slack": "slack",
+    "dbeaver": "dbeaver",
+    "thunderbird": "thunderbird",
+}
+
+
+def hcjson(*args):
+    return json.loads(subprocess.check_output(["hyprctl", *args, "-j"], text=True))
+
+
+def proc_cmd(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            parts = [p.decode("utf-8", "replace") for p in f.read().split(b"\0") if p]
+        return parts or None
+    except Exception:
+        return None
+
+
+def _cmd_overrides():
+    m = dict(DEFAULT_CMD)
+    p = os.path.join(LAYDIR, "commands.json")
+    if os.path.exists(p):
+        try:
+            m.update({k.lower(): v for k, v in json.load(open(p)).items()})
+        except Exception:
+            pass
+    return m
+
+
+def resolve_cmd(win, overrides):
+    """Renvoie la commande de lancement (liste d'args) la plus fiable pour cette fenêtre."""
+    cls = (win.get("class") or "").lower()
+    if cls in overrides:
+        return shlex.split(overrides[cls])
+    raw = win.get("cmd") or []
+    # cmd réelle utilisable si chemin absolu/dans le PATH et pas un sous-process chromium
+    if raw and not raw[0].startswith("./") and not any(a.startswith("--type=") for a in raw):
+        return raw
+    # dernier recours : la classe comme commande
+    return [cls] if cls else None
+
+
+def save(name):
+    mons = {m["id"]: m["name"] for m in hcjson("monitors")}
+    wins = []
+    for c in hcjson("clients"):
+        if not c.get("mapped"):
+            continue
+        wso = c.get("workspace") or {}
+        ws = wso.get("id")
+        wsname = wso.get("name") or ""
+        if ws is None:
+            continue
+        special = wsname.startswith("special")
+        if not special and ws < 1:        # ignore les pseudo-workspaces (hors "special")
+            continue
+        cmd = proc_cmd(c.get("pid"))
+        wins.append({
+            "class": c.get("class"),
+            "title": c.get("title"),
+            "cmd": cmd,
+            "workspace": ws,
+            "workspace_name": wsname,
+            "special": special,
+            "monitor": mons.get(c.get("monitor")),
+            "floating": bool(c.get("floating")),
+            "at": c.get("at"),
+            "size": c.get("size"),
+        })
+    os.makedirs(LAYDIR, exist_ok=True)
+    with open(os.path.join(LAYDIR, f"{name}.json"), "w") as f:
+        json.dump(wins, f, indent=2, ensure_ascii=False)
+    print(f"✓ Layout '{name}' enregistré ({len(wins)} fenêtres) → {LAYDIR}/{name}.json")
+
+
+def clean():
+    """Ferme toutes les fenêtres (les apps qui vont en tray, slack/notion…, y retournent)."""
+    for c in hcjson("clients"):
+        if c.get("address"):
+            subprocess.run(["hyprctl", "dispatch", "closewindow", f"address:{c['address']}"],
+                           stdout=subprocess.DEVNULL)
+    for _ in range(25):                  # attendre la fermeture (max ~5 s)
+        if not hcjson("clients"):
+            break
+        time.sleep(0.2)
+
+
+def load(name, replace=False):
+    path = os.path.join(LAYDIR, f"{name}.json")
+    if not os.path.exists(path):
+        sys.exit(f"Layout '{name}' introuvable ({path})")
+    if replace:
+        clean()
+    wins = json.load(open(path))
+    overrides = _cmd_overrides()
+
+    # ordre spatial (gauche→droite, haut→bas) pour un pavage plus proche de l'original
+    wins = [w for w in wins if w.get("class")]
+    wins.sort(key=lambda w: (w["workspace"], (w.get("at") or [0, 0])[0], (w.get("at") or [0, 0])[1]))
+
+    def addrs():
+        return {c.get("address") for c in hcjson("clients")}
+
+    # Normal : on focus le workspace (rattaché au bon écran) puis on lance.
+    # Spécial : on lance puis on déplace la fenêtre vers special:<nom> par adresse.
+    # On attend l'apparition de chaque fenêtre et on retient son adresse (pour le resize).
+    placed, launched, skipped = [], 0, []
+    for w in wins:
+        cmd = resolve_cmd(w, overrides)
+        if not cmd:
+            skipped.append(w.get("class"))
+            continue
+        cmdstr = " ".join(shlex.quote(a) for a in cmd)
+
+        # Workspace SPÉCIAL : on pose une windowrule runtime (classe → spécial) AVANT de
+        # lancer. La fenêtre y atterrit quand elle apparaît, quel que soit le timing —
+        # fiable pour les apps mono-instance/tray (slack, notion) que le move ratait.
+        if w.get("special"):
+            # Le special par défaut est rapporté "special:special" mais sa CIBLE de
+            # dispatch est "special" (sinon Hyprland crée un 2e special distinct !).
+            wsname = w.get("workspace_name") or ""
+            target = wsname if (wsname and wsname != "special:special") else "special"
+            cls = re.escape(w.get("class") or "")
+            subprocess.run(["hyprctl", "keyword", "windowrule",
+                            f"workspace {target} silent, match:class ^({cls})$"],
+                           stdout=subprocess.DEVNULL)
+            subprocess.run(["hyprctl", "dispatch", "exec", cmdstr], stdout=subprocess.DEVNULL)
+            launched += 1
+            time.sleep(0.4)
+            continue
+
+        # Workspace NORMAL : focus le ws (rattaché au bon écran) puis lance + attend.
+        subprocess.run(["hyprctl", "dispatch", "workspace", str(w["workspace"])],
+                       stdout=subprocess.DEVNULL)
+        rules = []
+        if w.get("floating"):
+            rules.append("float")
+            if w.get("size"):
+                rules.append(f"size {int(w['size'][0])} {int(w['size'][1])}")
+            if w.get("at"):
+                rules.append(f"move {int(w['at'][0])} {int(w['at'][1])}")
+        prefix = f"[{';'.join(rules)}] " if rules else ""
+        before = addrs()
+        subprocess.run(["hyprctl", "dispatch", "exec", f"{prefix}{cmdstr}"],
+                       stdout=subprocess.DEVNULL)
+        launched += 1
+        new = set()
+        t0 = time.time()
+        while time.time() - t0 < 6:
+            new = addrs() - before
+            if new:
+                break
+            time.sleep(0.2)
+        for addr in new:
+            placed.append((w, addr))
+        time.sleep(0.2)
+
+    # redimensionner les fenêtres PAVÉES à leur taille d'origine (best-effort : le pavage contraint)
+    for w, addr in placed:
+        if not w.get("floating") and w.get("size"):
+            subprocess.run(["hyprctl", "dispatch", "resizewindowpixel",
+                            f"exact {int(w['size'][0])} {int(w['size'][1])},address:{addr}"],
+                           stdout=subprocess.DEVNULL)
+            time.sleep(0.1)
+
+    # revenir sur le 1er workspace normal du layout
+    normals = [w["workspace"] for w in wins if not w.get("special")]
+    if normals:
+        subprocess.run(["hyprctl", "dispatch", "workspace", str(min(normals))],
+                       stdout=subprocess.DEVNULL)
+
+    msg = f"✓ Layout '{name}' chargé ({launched} fenêtres)"
+    if skipped:
+        msg += f" — ignorées : {', '.join(filter(None, skipped))} (ajoute-les dans commands.json)"
+    print(msg)
+
+
+def list_layouts():
+    if not os.path.isdir(LAYDIR):
+        return []
+    return sorted(f[:-5] for f in os.listdir(LAYDIR) if f.endswith(".json"))
+
+
+def _rofi(items, prompt):
+    try:
+        return subprocess.run(["rofi", "-dmenu", "-p", prompt], input="\n".join(items),
+                              text=True, capture_output=True).stdout.strip()
+    except FileNotFoundError:
+        sys.exit("rofi requis pour 'pick'")
+
+
+def pick(action="load"):
+    names = list_layouts()
+    if not names:
+        sys.exit("Aucun layout enregistré.")
+    if action == "save":
+        sel = _rofi(names, "Sauver sous")
+        if sel:
+            save(sel)
+        return
+    # load : on choisit le layout, puis le mode (ajouter / remplacer)
+    sel = _rofi(names, "Charger layout")
+    if not sel:
+        return
+    mode = _rofi(["➕  Ajouter (garder les fenêtres actuelles)",
+                  "🔄  Remplacer (fermer tout d'abord)"], f"{sel}  →")
+    if not mode:
+        return
+    load(sel, replace=mode.startswith("🔄"))
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    cmd, rest = sys.argv[1], sys.argv[2:]
+    if cmd == "save":
+        save(rest[0] if rest else input("nom du layout: "))
+    elif cmd == "load":
+        names = [a for a in rest if not a.startswith("-")]
+        if not names:
+            sys.exit("usage: hypr-layout load <nom> [--replace]")
+        load(names[0], replace=("--replace" in rest or "-r" in rest))
+    elif cmd == "clean":
+        clean()
+        print("✓ fenêtres fermées")
+    elif cmd == "delete":
+        if not rest:
+            sys.exit("usage: hypr-layout delete <nom>")
+        p = os.path.join(LAYDIR, f"{rest[0]}.json")
+        if os.path.exists(p):
+            os.remove(p)
+            print(f"✓ supprimé : {rest[0]}")
+        else:
+            sys.exit(f"introuvable : {rest[0]}")
+    elif cmd == "list":
+        print("\n".join(list_layouts()) or "(aucun)")
+    elif cmd == "pick":
+        pick(rest[0] if rest else "load")
+    else:
+        sys.exit(f"commande inconnue: {cmd}")
+
+
+if __name__ == "__main__":
+    main()

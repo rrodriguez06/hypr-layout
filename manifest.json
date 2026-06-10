@@ -1,0 +1,21 @@
+{
+  "id": "hypr-layout",
+  "name": "Hypr Layout",
+  "version": "0.1.0",
+  "minNoctaliaVersion": "4.5.0",
+  "author": "rrodriguez06",
+  "license": "MIT",
+  "description": "Sauvegarde et restaure des dispositions de fenetres Hyprland (via le CLI hypr-layout).",
+  "tags": ["Bar", "Panel", "Utility"],
+  "entryPoints": {
+    "main": "Main.qml",
+    "barWidget": "BarWidget.qml",
+    "panel": "Panel.qml"
+  },
+  "dependencies": {
+    "plugins": []
+  },
+  "metadata": {
+    "defaultSettings": {}
+  }
+}
