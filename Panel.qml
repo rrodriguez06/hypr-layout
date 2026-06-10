@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Widgets
 import qs.Commons
 import qs.Widgets
 
@@ -12,12 +13,37 @@ Item {
     // Contrat panneau noctalia
     readonly property var geometryPlaceholder: panelContainer
     readonly property bool allowAttach: true
-    property real contentPreferredWidth: 440 * Style.uiScaleRatio
-    property real contentPreferredHeight: 560 * Style.uiScaleRatio
+    property real contentPreferredWidth: 460 * Style.uiScaleRatio
+    property real contentPreferredHeight: 600 * Style.uiScaleRatio
     anchors.fill: parent
 
-    onVisibleChanged: if (visible && mainInstance) mainInstance.refresh()
+    property bool confirmingClean: false
+
+    onVisibleChanged: {
+        if (visible && mainInstance) mainInstance.refresh()
+        confirmingClean = false
+    }
     Component.onCompleted: if (mainInstance) mainInstance.refresh()
+
+    // Résout l'icône d'une appli depuis sa classe (vide si introuvable → glyphe de repli).
+    function appIcon(cls) {
+        if (!cls) return ""
+        var e = DesktopEntries.heuristicLookup(cls)
+        var name = (e && e.icon) ? e.icon : ("" + cls).toLowerCase()
+        return Quickshell.iconPath(name, true)
+    }
+
+    // Méta d'une fenêtre : workspace / écran / taille flottante.
+    function winMeta(w) {
+        var parts = []
+        if (w.special) parts.push("scratchpad")
+        else parts.push("ws " + (w.workspace_name || w.workspace))
+        if (w.monitor) parts.push(w.monitor)
+        if (w.floating && w.size) parts.push("float " + Math.round(w.size[0]) + "×" + Math.round(w.size[1]))
+        return parts.join("  ·  ")
+    }
+
+    Timer { id: confirmResetTimer; interval: 3000; onTriggered: root.confirmingClean = false }
 
     NBox {
         id: panelContainer
@@ -55,7 +81,7 @@ Item {
                 }
             }
 
-            // --- liste des layouts ---
+            // --- liste des layouts (cartes dépliables) ---
             NListView {
                 id: listView
                 Layout.fillWidth: true
@@ -64,41 +90,162 @@ Item {
                 model: root.mainInstance ? root.mainInstance.layoutsModel : null
 
                 delegate: Rectangle {
-                    id: rowDelegate
+                    id: card
                     required property string name
+                    required property int windowCount
+                    required property int workspaces
+                    required property int monitors
+                    property bool expanded: false
+                    property bool editing: false
+
                     width: ListView.view ? ListView.view.width : 0
-                    implicitHeight: rowLayout.implicitHeight + Style.marginS * 2
+                    implicitHeight: cardCol.implicitHeight + Style.marginS * 2
                     radius: Style.radiusS
                     color: Color.mSurfaceVariant
 
-                    RowLayout {
-                        id: rowLayout
+                    ColumnLayout {
+                        id: cardCol
                         anchors.fill: parent
                         anchors.margins: Style.marginS
                         spacing: Style.marginXS
 
-                        NText {
+                        // --- en-tête ---
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: rowDelegate.name
-                            pointSize: Style.fontSizeL
-                            elide: Text.ElideRight
+                            spacing: Style.marginXS
+
+                            NIconButton {
+                                icon: card.expanded ? "chevron-down" : "chevron-right"
+                                enabled: !card.editing
+                                tooltipText: card.expanded ? "Replier" : "Déplier"
+                                onClicked: card.expanded = !card.expanded
+                            }
+
+                            // mode normal : nom + badge + actions
+                            NText {
+                                visible: !card.editing
+                                Layout.fillWidth: true
+                                text: card.name
+                                pointSize: Style.fontSizeL
+                                elide: Text.ElideRight
+                            }
+                            Rectangle {
+                                visible: !card.editing
+                                implicitWidth: badge.implicitWidth + Style.marginS * 2
+                                implicitHeight: badge.implicitHeight + Style.marginXS
+                                radius: Style.radiusXS
+                                color: Color.mSurface
+                                NText {
+                                    id: badge
+                                    anchors.centerIn: parent
+                                    text: card.windowCount + (card.windowCount > 1 ? " fenêtres" : " fenêtre")
+                                    pointSize: Style.fontSizeXS
+                                    color: Color.mOnSurfaceVariant
+                                }
+                            }
+                            NButton {
+                                visible: !card.editing
+                                text: "Charger"
+                                fontSize: Style.fontSizeS
+                                onClicked: root.mainInstance.loadLayout(card.name, false)
+                            }
+                            NButton {
+                                visible: !card.editing
+                                text: "Remplacer"
+                                outlined: true
+                                fontSize: Style.fontSizeS
+                                onClicked: root.mainInstance.loadLayout(card.name, true)
+                            }
+                            NIconButton {
+                                visible: !card.editing
+                                icon: "pencil"
+                                tooltipText: "Renommer"
+                                onClicked: {
+                                    renameInput.text = card.name
+                                    card.editing = true
+                                    renameInput.forceActiveFocus()
+                                }
+                            }
+                            NIconButton {
+                                visible: !card.editing
+                                icon: "trash"
+                                tooltipText: "Supprimer"
+                                colorFgHover: Color.mError
+                                onClicked: root.mainInstance.deleteLayout(card.name)
+                            }
+
+                            // mode édition : champ + valider / annuler
+                            NTextInput {
+                                id: renameInput
+                                visible: card.editing
+                                Layout.fillWidth: true
+                                placeholderText: "Nouveau nom…"
+                            }
+                            NIconButton {
+                                visible: card.editing
+                                icon: "check"
+                                tooltipText: "Valider"
+                                colorFgHover: Color.mPrimary
+                                onClicked: {
+                                    root.mainInstance.renameLayout(card.name, renameInput.text)
+                                    card.editing = false
+                                }
+                            }
+                            NIconButton {
+                                visible: card.editing
+                                icon: "x"
+                                tooltipText: "Annuler"
+                                onClicked: card.editing = false
+                            }
                         }
-                        NButton {
-                            text: "Charger"
-                            fontSize: Style.fontSizeS
-                            onClicked: root.mainInstance.loadLayout(rowDelegate.name, false)
-                        }
-                        NButton {
-                            text: "Remplacer"
-                            outlined: true
-                            fontSize: Style.fontSizeS
-                            onClicked: root.mainInstance.loadLayout(rowDelegate.name, true)
-                        }
-                        NIconButton {
-                            icon: "trash"
-                            tooltipText: "Supprimer"
-                            colorFgHover: Color.mError
-                            onClicked: root.mainInstance.deleteLayout(rowDelegate.name)
+
+                        // --- corps déplié : applis du layout ---
+                        ColumnLayout {
+                            visible: card.expanded
+                            Layout.fillWidth: true
+                            Layout.topMargin: Style.marginXS
+                            spacing: Style.marginXS
+
+                            Repeater {
+                                model: (card.expanded && root.mainInstance && root.mainInstance.layoutsDetail[card.name])
+                                       ? root.mainInstance.layoutsDetail[card.name].windows : []
+                                delegate: RowLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: Style.marginS
+                                    spacing: Style.marginS
+
+                                    Item {
+                                        Layout.preferredWidth: 20
+                                        Layout.preferredHeight: 20
+                                        IconImage {
+                                            id: appImg
+                                            anchors.fill: parent
+                                            source: root.appIcon(modelData["class"])
+                                            visible: source != ""
+                                            asynchronous: true
+                                            smooth: true
+                                        }
+                                        NIcon {
+                                            anchors.centerIn: parent
+                                            visible: appImg.source == ""
+                                            icon: "app-window"
+                                            color: Color.mOnSurfaceVariant
+                                        }
+                                    }
+                                    NText {
+                                        Layout.fillWidth: true
+                                        text: modelData.title || modelData["class"] || "?"
+                                        pointSize: Style.fontSizeS
+                                        elide: Text.ElideRight
+                                    }
+                                    NText {
+                                        text: root.winMeta(modelData)
+                                        pointSize: Style.fontSizeXS
+                                        color: Color.mOnSurfaceVariant
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -106,14 +253,23 @@ Item {
 
             NDivider { Layout.fillWidth: true }
 
-            // --- fermer toutes les fenetres ---
+            // --- fermer toutes les fenetres (avec confirmation optionnelle) ---
             NButton {
                 Layout.fillWidth: true
-                text: "Tout fermer (clean)"
-                icon: "x"
+                text: root.confirmingClean ? "Confirmer : tout fermer ?" : "Tout fermer (clean)"
+                icon: root.confirmingClean ? "alert-triangle" : "x"
                 backgroundColor: Color.mError
                 textColor: Color.mOnError
-                onClicked: root.mainInstance.cleanAll()
+                onClicked: {
+                    var needConfirm = root.pluginApi?.pluginSettings?.confirmClean ?? true
+                    if (needConfirm && !root.confirmingClean) {
+                        root.confirmingClean = true
+                        confirmResetTimer.restart()
+                    } else {
+                        root.confirmingClean = false
+                        root.mainInstance.cleanAll()
+                    }
+                }
             }
         }
     }

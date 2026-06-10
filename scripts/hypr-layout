@@ -9,7 +9,12 @@ Usage:
   hypr-layout load <nom> [--replace]# relance les applis (--replace = ferme tout d'abord)
   hypr-layout clean                 # ferme toutes les fenêtres
   hypr-layout delete <nom>          # supprime un profil
-  hypr-layout list                  # liste les profils
+  hypr-layout rename <ancien> <nouveau>  # renomme un profil
+  hypr-layout list                  # liste les profils (un nom par ligne)
+  hypr-layout info                  # JSON détaillé des profils (pour l'UI)
+  hypr-layout cmd-list              # JSON des surcharges classe→commande
+  hypr-layout cmd-set <classe> <commande>  # définit une surcharge
+  hypr-layout cmd-unset <classe>    # retire une surcharge
   hypr-layout pick [load|save]      # menu rofi (load : choix ajouter/remplacer)
 
 La commande de lancement de chaque appli est résolue via une table classe→commande
@@ -220,7 +225,89 @@ def load(name, replace=False):
 def list_layouts():
     if not os.path.isdir(LAYDIR):
         return []
-    return sorted(f[:-5] for f in os.listdir(LAYDIR) if f.endswith(".json"))
+    return sorted(f[:-5] for f in os.listdir(LAYDIR)
+                  if f.endswith(".json") and f != "commands.json")
+
+
+def info():
+    """Imprime un JSON décrivant chaque layout (fenêtres + résumé) pour l'UI."""
+    out = []
+    for name in list_layouts():
+        path = os.path.join(LAYDIR, f"{name}.json")
+        try:
+            wins = json.load(open(path))
+            mtime = os.path.getmtime(path)
+        except Exception:
+            continue
+        if not isinstance(wins, list):
+            continue
+        workspaces, monitors = set(), set()
+        for w in wins:
+            ws = w.get("workspace_name") or w.get("workspace")
+            if ws is not None:
+                workspaces.add(ws)
+            if w.get("monitor"):
+                monitors.add(w.get("monitor"))
+        out.append({
+            "name": name,
+            "mtime": mtime,
+            "windows": wins,
+            "summary": {
+                "windows": len(wins),
+                "workspaces": len(workspaces),
+                "monitors": len(monitors),
+            },
+        })
+    print(json.dumps(out, ensure_ascii=False))
+
+
+def rename(old, neo):
+    src = os.path.join(LAYDIR, f"{old}.json")
+    dst = os.path.join(LAYDIR, f"{neo}.json")
+    if not os.path.exists(src):
+        sys.exit(f"introuvable : {old}")
+    if os.path.exists(dst):
+        sys.exit(f"existe déjà : {neo}")
+    os.rename(src, dst)
+    print(f"✓ renommé : {old} → {neo}")
+
+
+def _commands_path():
+    return os.path.join(LAYDIR, "commands.json")
+
+
+def _read_commands():
+    p = _commands_path()
+    if os.path.exists(p):
+        try:
+            return json.load(open(p))
+        except Exception:
+            pass
+    return {}
+
+
+def cmd_list():
+    print(json.dumps(_read_commands(), ensure_ascii=False))
+
+
+def cmd_set(cls, command):
+    m = _read_commands()
+    m[cls] = command
+    os.makedirs(LAYDIR, exist_ok=True)
+    with open(_commands_path(), "w") as f:
+        json.dump(m, f, indent=2, ensure_ascii=False)
+    print(f"✓ commande définie : {cls} → {command}")
+
+
+def cmd_unset(cls):
+    m = _read_commands()
+    if cls in m:
+        del m[cls]
+        with open(_commands_path(), "w") as f:
+            json.dump(m, f, indent=2, ensure_ascii=False)
+        print(f"✓ commande retirée : {cls}")
+    else:
+        sys.exit(f"introuvable : {cls}")
 
 
 def _rofi(items, prompt):
@@ -276,6 +363,22 @@ def main():
             sys.exit(f"introuvable : {rest[0]}")
     elif cmd == "list":
         print("\n".join(list_layouts()) or "(aucun)")
+    elif cmd == "info":
+        info()
+    elif cmd == "rename":
+        if len(rest) < 2:
+            sys.exit("usage: hypr-layout rename <ancien> <nouveau>")
+        rename(rest[0], rest[1])
+    elif cmd == "cmd-list":
+        cmd_list()
+    elif cmd == "cmd-set":
+        if len(rest) < 2:
+            sys.exit("usage: hypr-layout cmd-set <classe> <commande>")
+        cmd_set(rest[0], rest[1])
+    elif cmd == "cmd-unset":
+        if not rest:
+            sys.exit("usage: hypr-layout cmd-unset <classe>")
+        cmd_unset(rest[0])
     elif cmd == "pick":
         pick(rest[0] if rest else "load")
     else:

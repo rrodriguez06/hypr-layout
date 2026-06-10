@@ -1,21 +1,27 @@
 {
   "id": "hypr-layout",
   "name": "Hypr Layout",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minNoctaliaVersion": "4.5.0",
   "author": "rrodriguez06",
   "license": "MIT",
   "description": "Sauvegarde et restaure des dispositions de fenetres Hyprland (via le CLI hypr-layout).",
-  "tags": ["Bar", "Panel", "Utility"],
+  "tags": ["Bar", "Panel", "Launcher", "Utility"],
   "entryPoints": {
     "main": "Main.qml",
     "barWidget": "BarWidget.qml",
-    "panel": "Panel.qml"
+    "panel": "Panel.qml",
+    "settings": "Settings.qml",
+    "launcherProvider": "LauncherProvider.qml",
+    "controlCenterWidget": "ControlCenterWidget.qml"
   },
   "dependencies": {
     "plugins": []
   },
   "metadata": {
-    "defaultSettings": {}
+    "defaultSettings": {
+      "confirmClean": true,
+      "showToasts": true
+    }
   }
 }

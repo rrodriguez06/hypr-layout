@@ -14,7 +14,10 @@ The plugin is a thin UI over a self-contained Python CLI that ships **inside the
 - **Restore** a profile: relaunches the apps and places them on the right **workspace + monitor**, restores floating windows' size/position, and resizes tiled windows (best-effort).
 - **Special workspace (scratchpad) support** — apps living in your special workspace (Slack, Notion, …) are restored there too.
 - **Add or Replace** — restore on top of your current windows, or close everything first.
-- **noctalia UI** — a bar widget + a panel library (Load / Replace / Save / Delete / Clean all).
+- **noctalia UI** — a bar widget, a **control center button**, and a panel library with **expandable layout cards** (per-app icons, titles, workspace/monitor, floating size) plus Load / Replace / **Rename** / Delete / Clean all.
+- **Launcher commands** — type `>hl-` in the noctalia launcher to load/replace/save/clean.
+- **Settings page** — confirm-before-clean toggle, toast notifications toggle, and a **launch-command editor** (class → command) to fix apps that get skipped on restore.
+- **Toasts** — visual feedback on save / load / delete.
 - **IPC commands** — drive it from a keybind or any script.
 - **CLI** — the same engine is usable from a terminal (rofi selector included).
 
@@ -67,10 +70,27 @@ workspace = 4, monitor:DP-1
 ## Usage
 
 ### Panel (UI)
-Open it via the bar widget or your keybind. You get:
+Open it via the bar widget, the control center button, or your keybind. You get:
 - a **name field + Save** to snapshot the current setup,
-- one row per saved layout with **Load**, **Replace**, and **🗑 Delete**,
-- a **Clean all** button (closes every window).
+- one **expandable card** per saved layout: a window-count badge, **Load** / **Replace**, **✎ Rename**, **🗑 Delete** — expand it to see the apps inside (icon, title, workspace/monitor, floating size),
+- a **Clean all** button (closes every window; asks for confirmation unless disabled in settings).
+
+### Launcher
+
+Type `>` in the noctalia launcher to see:
+
+- `>hl-load <name>` — restore a layout (add to current windows)
+- `>hl-replace <name>` — restore a layout (close everything first)
+- `>hl-save <name>` — snapshot the current windows under `<name>`
+- `>hl-clean` — close all windows
+
+### Settings
+
+**noctalia Settings → Plugins → Hypr Layout → ⚙**:
+
+- **Confirm before "Close all"** — guard the destructive clean.
+- **Notifications** — toasts on save / load / delete.
+- **Launch commands (class → command)** — edit the `commands.json` overrides from the UI; use this to fix apps reported as *skipped* on restore.
 
 ### IPC
 ```bash
@@ -79,6 +99,7 @@ qs -c noctalia-shell ipc call plugin:hypr-layout refresh          # reload the l
 qs -c noctalia-shell ipc call plugin:hypr-layout save <name>      # snapshot current windows
 qs -c noctalia-shell ipc call plugin:hypr-layout load <name>      # restore (add)
 qs -c noctalia-shell ipc call plugin:hypr-layout loadReplace <name>  # restore (replace)
+qs -c noctalia-shell ipc call plugin:hypr-layout rename <old> <new>  # rename a profile
 qs -c noctalia-shell ipc call plugin:hypr-layout clean            # close all windows
 ```
 
@@ -88,7 +109,12 @@ hypr-layout save <name>            # snapshot current windows
 hypr-layout load <name> [--replace]# restore (--replace closes all first)
 hypr-layout clean                  # close all windows
 hypr-layout delete <name>          # remove a profile
+hypr-layout rename <old> <new>     # rename a profile
 hypr-layout list                   # list profiles
+hypr-layout info                   # detailed JSON (apps per profile) — used by the UI
+hypr-layout cmd-list               # show class→command overrides (commands.json)
+hypr-layout cmd-set <class> <cmd>  # add/replace an override
+hypr-layout cmd-unset <class>      # remove an override
 hypr-layout pick [load|save]       # rofi selector (load: add/replace choice)
 ```
 
@@ -137,12 +163,16 @@ Plain JSON in `~/.config/hypr/layouts/<name>.json` — **editable by hand** (cha
 
 ```
 hypr-layout/
-├── manifest.json        # plugin metadata + entry points
-├── Main.qml             # model + IPC, calls the engine
-├── Panel.qml            # the layout library UI
-├── BarWidget.qml        # bar pill that opens the panel
+├── manifest.json            # plugin metadata + entry points
+├── Main.qml                 # model + IPC, calls the engine
+├── Panel.qml                # the layout library UI (expandable cards)
+├── BarWidget.qml            # bar pill that opens the panel
+├── ControlCenterWidget.qml  # control center button
+├── LauncherProvider.qml     # `>hl-…` launcher commands
+├── Settings.qml             # settings page (toggles + command editor)
+├── i18n/                    # en.json / fr.json
 ├── scripts/
-│   └── hypr-layout      # the Python engine (CLI)
+│   └── hypr-layout          # the Python engine (CLI)
 └── README.md
 ```
 
