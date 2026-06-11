@@ -13,17 +13,39 @@ Item {
     // Contrat panneau noctalia
     readonly property var geometryPlaceholder: panelContainer
     readonly property bool allowAttach: true
-    property real contentPreferredWidth: 460 * Style.uiScaleRatio
-    property real contentPreferredHeight: 600 * Style.uiScaleRatio
+    // En mode édition, le panneau grandit modérément (mais reste docké à la barre).
+    property real contentPreferredWidth: (editingLayoutName !== "" ? 780 : 460) * Style.uiScaleRatio
+    property real contentPreferredHeight: (editingLayoutName !== "" ? 640 : 600) * Style.uiScaleRatio
     anchors.fill: parent
 
     property bool confirmingClean: false
+    // Layout en cours d'édition ("" = aucun -> on affiche la liste).
+    property string editingLayoutName: ""
 
     onVisibleChanged: {
-        if (visible && mainInstance) mainInstance.refresh()
+        if (visible && mainInstance) {
+            mainInstance.refresh()
+            mainInstance.refreshMonitors()
+        }
         confirmingClean = false
+        editingLayoutName = ""
     }
-    Component.onCompleted: if (mainInstance) mainInstance.refresh()
+    Component.onCompleted: {
+        if (mainInstance) {
+            mainInstance.refresh()
+            mainInstance.refreshMonitors()
+        }
+    }
+
+    function startEdit(name) {
+        if (!mainInstance) return
+        mainInstance.refreshMonitors()
+        mainInstance.refreshWorkspaceRules()
+        var detail = mainInstance.layoutsDetail[name]
+        layoutEditor.load(name, detail ? detail.windows : [],
+                          detail ? detail.trees : ({}), detail ? detail.region : ({}))
+        editingLayoutName = name
+    }
 
     // Résout l'icône d'une appli depuis sa classe (vide si introuvable → glyphe de repli).
     function appIcon(cls) {
@@ -52,10 +74,30 @@ Item {
 
     Timer { id: confirmResetTimer; interval: 3000; onTriggered: root.confirmingClean = false }
 
+    // Éditeur visuel (affiché à la place de la liste quand editingLayoutName != "").
+    LayoutEditor {
+        id: layoutEditor
+        anchors.fill: parent
+        pluginApi: root.pluginApi
+        monitors: root.mainInstance ? root.mainInstance.monitorsGeometry : []
+        workspaceRules: root.mainInstance ? root.mainInstance.workspaceRules : ({})
+        visible: opacity > 0
+        opacity: root.editingLayoutName !== "" ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Style.animationFast; easing.type: Easing.OutCubic } }
+        onSaved: {
+            root.editingLayoutName = ""
+            if (root.mainInstance) root.mainInstance.refresh()
+        }
+        onCancelled: root.editingLayoutName = ""
+    }
+
     // Conteneur transparent : les espaces entre les blocs laissent voir l'arrière-plan de la barre.
     Item {
         id: panelContainer
         anchors.fill: parent
+        visible: opacity > 0
+        opacity: root.editingLayoutName !== "" ? 0 : 1
+        Behavior on opacity { NumberAnimation { duration: Style.animationFast; easing.type: Easing.OutCubic } }
 
         ColumnLayout {
             anchors.fill: parent
@@ -180,6 +222,13 @@ Item {
                                 outlined: true
                                 fontSize: Style.fontSizeS
                                 onClicked: root.mainInstance.loadLayout(card.name, true)
+                            }
+                            NIconButton {
+                                visible: !card.editing
+                                icon: "layout-grid"
+                                tooltipText: "Éditer la disposition"
+                                colorFgHover: Color.mPrimary
+                                onClicked: root.startEdit(card.name)
                             }
                             NIconButton {
                                 visible: !card.editing

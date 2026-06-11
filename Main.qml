@@ -44,7 +44,9 @@ Item {
                         "workspaces": s.workspaces || 0,
                         "monitors": s.monitors || 0
                     })
-                    detail[L.name] = { "windows": L.windows || [], "summary": s }
+                    detail[L.name] = { "windows": L.windows || [], "summary": s,
+                                       "trees": L.trees || ({}), "region": L.region || ({}),
+                                       "version": L.version || 1 }
                 }
                 root.layoutsDetail = detail
             }
@@ -55,6 +57,74 @@ Item {
     function refresh() {
         infoProc.command = root.argv(["info"])
         infoProc.running = true
+    }
+
+    // --- géométrie des écrans live (pour l'éditeur visuel) ---
+    property var monitorsGeometry: []
+    Process {
+        id: monitorsProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    root.monitorsGeometry = JSON.parse(this.text || "[]")
+                } catch (e) {
+                    Logger.w("HyprLayout", "monitors parse error: " + e)
+                }
+            }
+        }
+    }
+
+    function refreshMonitors() {
+        monitorsProc.command = root.argv(["monitors"])
+        monitorsProc.running = true
+    }
+
+    // --- binds workspace→écran (pour l'éditeur : numérotation des ws ajoutés) ---
+    property var workspaceRules: ({})
+    Process {
+        id: wsRulesProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    root.workspaceRules = JSON.parse(this.text || "{}")
+                } catch (e) {
+                    Logger.w("HyprLayout", "ws-rules parse error: " + e)
+                }
+            }
+        }
+    }
+
+    function refreshWorkspaceRules() {
+        wsRulesProc.command = root.argv(["ws-rules"])
+        wsRulesProc.running = true
+    }
+
+    // --- options de lancement par app (profils/dossiers/cwd) pour le menu contextuel de l'éditeur ---
+    // Descripteur { kind, label, items:[{label,sub,cmd}], base, flag } émis par signal à l'éditeur.
+    signal appOptionsReady(string cls, var data)
+    property string _appOptPending: ""
+    Process {
+        id: appOptProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var data = { "kind": "none" }
+                try {
+                    data = JSON.parse(this.text || "{}")
+                } catch (e) {
+                    Logger.w("HyprLayout", "app-options parse error: " + e)
+                }
+                root.appOptionsReady(root._appOptPending, data)
+            }
+        }
+    }
+
+    function requestAppOptions(cls) {
+        var c = ("" + (cls || "")).toLowerCase()
+        if (c.length === 0)
+            return
+        root._appOptPending = c
+        appOptProc.command = root.argv(["app-options", c])
+        appOptProc.running = true
     }
 
     // Re-list peu après une action mutante (les ecritures JSON sont asynchrones).
@@ -151,6 +221,16 @@ Item {
         if (n.length === 0)
             return
         root.dispatch(["save", n], "", "✓ Layout enregistré")
+        refreshTimer.restart()
+    }
+
+    // Réécrit un layout depuis l'éditeur visuel. Payload v2 = objet {windows, trees, region}
+    // (arbre dwindle autoritaire) ; une liste nue reste acceptée par le CLI (compat).
+    function saveEditedLayout(name, payload) {
+        const n = (name || "").trim()
+        if (n.length === 0 || !payload)
+            return
+        root.dispatch(["edit-save", n, JSON.stringify(payload)], "", "✓ Layout modifié")
         refreshTimer.restart()
     }
 
