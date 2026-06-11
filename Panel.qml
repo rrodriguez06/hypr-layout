@@ -33,6 +33,13 @@ Item {
         return Quickshell.iconPath(name, true)
     }
 
+    // Nom lisible de l'appli (et non le titre de la fenêtre, non restaurable) ; repli sur la classe.
+    function appName(cls) {
+        if (!cls) return "?"
+        var e = DesktopEntries.heuristicLookup(cls)
+        return (e && e.name) ? e.name : ("" + cls)
+    }
+
     // Méta d'une fenêtre : workspace / écran / taille flottante.
     function winMeta(w) {
         var parts = []
@@ -45,51 +52,69 @@ Item {
 
     Timer { id: confirmResetTimer; interval: 3000; onTriggered: root.confirmingClean = false }
 
-    NBox {
+    // Conteneur transparent : les espaces entre les blocs laissent voir l'arrière-plan de la barre.
+    Item {
         id: panelContainer
         anchors.fill: parent
 
         ColumnLayout {
             anchors.fill: parent
-            anchors.margins: Style.marginL
+            anchors.margins: Style.marginM
             spacing: Style.marginM
 
-            NHeader {
+            // ── BLOC 1 : titre / sous-titre + champ de sauvegarde ──────────────────
+            NBox {
                 Layout.fillWidth: true
-                label: "Hypr Layout"
-                description: "Sauvegarde & restaure tes dispositions de fenetres"
-            }
+                Layout.preferredHeight: headerCol.implicitHeight + Style.marginL * 2
 
-            // --- sauver la disposition actuelle ---
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Style.marginS
+                ColumnLayout {
+                    id: headerCol
+                    anchors.fill: parent
+                    anchors.margins: Style.marginL
+                    spacing: Style.marginM
 
-                NTextInput {
-                    id: saveInput
-                    Layout.fillWidth: true
-                    placeholderText: "Nom du layout…"
-                }
-                NButton {
-                    text: "Sauver"
-                    icon: "device-floppy"
-                    enabled: saveInput.text.trim().length > 0
-                    onClicked: {
-                        root.mainInstance.saveLayout(saveInput.text)
-                        saveInput.text = ""
+                    NHeader {
+                        Layout.fillWidth: true
+                        label: "Hypr Layout"
+                        description: "Sauvegarde & restaure tes dispositions de fenetres"
+                    }
+
+                    // --- sauver la disposition actuelle ---
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Style.marginS
+
+                        NTextInput {
+                            id: saveInput
+                            Layout.fillWidth: true
+                            placeholderText: "Nom du layout…"
+                        }
+                        NButton {
+                            text: "Sauver"
+                            icon: "device-floppy"
+                            enabled: saveInput.text.trim().length > 0
+                            onClicked: {
+                                root.mainInstance.saveLayout(saveInput.text)
+                                saveInput.text = ""
+                            }
+                        }
                     }
                 }
             }
 
-            // --- liste des layouts (cartes dépliables) ---
-            NListView {
-                id: listView
+            // ── BLOC 2 : liste des layouts (cartes dépliables) ─────────────────────
+            NBox {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: Style.marginXS
-                model: root.mainInstance ? root.mainInstance.layoutsModel : null
 
-                delegate: Rectangle {
+                NListView {
+                    id: listView
+                    anchors.fill: parent
+                    anchors.margins: Style.marginL
+                    spacing: Style.marginXS
+                    model: root.mainInstance ? root.mainInstance.layoutsModel : null
+
+                    delegate: Rectangle {
                     id: card
                     required property string name
                     required property int windowCount
@@ -235,7 +260,7 @@ Item {
                                     }
                                     NText {
                                         Layout.fillWidth: true
-                                        text: modelData.title || modelData["class"] || "?"
+                                        text: root.appName(modelData["class"])
                                         pointSize: Style.fontSizeS
                                         elide: Text.ElideRight
                                     }
@@ -249,25 +274,31 @@ Item {
                         }
                     }
                 }
+                }
             }
 
-            NDivider { Layout.fillWidth: true }
-
-            // --- fermer toutes les fenetres (avec confirmation optionnelle) ---
-            NButton {
+            // ── BLOC 3 : fermer toutes les fenêtres (confirmation optionnelle) ─────
+            NBox {
                 Layout.fillWidth: true
-                text: root.confirmingClean ? "Confirmer : tout fermer ?" : "Tout fermer (clean)"
-                icon: root.confirmingClean ? "alert-triangle" : "x"
-                backgroundColor: Color.mError
-                textColor: Color.mOnError
-                onClicked: {
-                    var needConfirm = root.pluginApi?.pluginSettings?.confirmClean ?? true
-                    if (needConfirm && !root.confirmingClean) {
-                        root.confirmingClean = true
-                        confirmResetTimer.restart()
-                    } else {
-                        root.confirmingClean = false
-                        root.mainInstance.cleanAll()
+                Layout.preferredHeight: cleanBtn.implicitHeight + Style.marginM * 2
+
+                NButton {
+                    id: cleanBtn
+                    anchors.fill: parent
+                    anchors.margins: Style.marginM
+                    text: root.confirmingClean ? "Confirmer : tout fermer ?" : "Tout fermer (clean)"
+                    icon: root.confirmingClean ? "alert-triangle" : "x"
+                    backgroundColor: Color.mError
+                    textColor: Color.mOnError
+                    onClicked: {
+                        var needConfirm = root.pluginApi?.pluginSettings?.confirmClean ?? true
+                        if (needConfirm && !root.confirmingClean) {
+                            root.confirmingClean = true
+                            confirmResetTimer.restart()
+                        } else {
+                            root.confirmingClean = false
+                            root.mainInstance.cleanAll()
+                        }
                     }
                 }
             }
